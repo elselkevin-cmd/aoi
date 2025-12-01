@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>A.O.I. – Artificial Otto Intelligence</title>
+  <meta name="theme-color" content="#4A90E2">
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <style>
+    :root {--primary:#4A90E2;--bg:#121212;--card:#1e1e1e;--text:#e0e0e0;--input-bg:#333;--aoi-bg:#333;--btn-bg:#333}
+    .light {--bg:#f5f7fa;--card:#fff;--text:#2c3e50;--input-bg:#fff;--aoi-bg:#e9ecef;--btn-bg:var(--primary)}
+    body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);margin:0;transition:all .4s}
+    #app{max-width:600px;margin:0 auto;background:var(--card);min-height:100dvh;display:flex;flex-direction:column}
+    header{background:var(--primary);color:white;padding:20px;text-align:center;position:relative}
+    .logo-svg{width:80px;height:80px;margin-bottom:10px}
+    .dark-toggle{position:absolute;top:15px;right:15px;background:rgba(255,255,255,.2);border:none;border-radius:50%;width:44px;height:44px;font-size:22px;cursor:pointer}
+    #chat{flex:1;overflow-y:auto;padding:20px}
+    .message{margin:15px 0;padding:14px 18px;border-radius:20px;max-width:85%;line-height:1.5}
+    .user{background:var(--primary);color:white;margin-left:auto;border-bottom-right-radius:4px}
+    .aoi{background:var(--aoi-bg);color:var(--text);margin-right:auto;border-bottom-left-radius:4px}
+    .buttons{display:flex;flex-wrap:wrap;gap:10px;padding:15px;justify-content:center;border-top:1px solid #333}
+    .btn{background:var(--btn-bg);color:white;border:none;padding:12px 16px;border-radius:30px;cursor:pointer;font-size:14px}
+    #input-area{display:flex;padding:15px;border-top:1px solid #333}
+    #question-input{flex:1;padding:14px 18px;background:var(--input-bg);border:1px solid transparent;border-radius:30px;font-size:16px;outline:none;color:var(--text)}
+    #mic-btn{width:50px;height:50px;margin-left:10px;border-radius:50%;background:var(--primary);color:white;border:none;font-size:24px;cursor:pointer;display:flex;align-items:center;justify-content:center}
+    .listening{animation:pulse 1.5s infinite}
+    @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(74,144,226,.8)}70%{box-shadow:0 0 0 15px rgba(74,144,226,0)}100%{box-shadow:0 0 0 0 rgba(74,144,226,0)}}
+  </style>
+</head>
+<body class="dark">
+  <div id="app">
+    <header>
+      <img src="aoi-logo.png" alt="A.O.I. Logo" class="logo-svg">
+      <h1 style="color:#000;text-shadow:0 2px 2px rgba(0,0,0,.3)">A.O.I.</h1>
+      <button class="dark-toggle" id="darkToggle">D/L</button>
+    </header>
+    <div id="chat"><div class="message aoi">Was geht?</div></div>
+    <div class="buttons">
+      <button class="btn" id="weatherBtn">Wetter</button>
+      <button class="btn" id="calendarBtn">Kalender</button>
+      <button class="btn" id="smartHomeBtn">Smart Home</button>
+    </div>
+    <div id="input-area">
+      <input type="text" id="question-input" placeholder="Frag mich was..." autocomplete="off">
+      <button id="mic-btn">Mic</button>
+    </div>
+  </div>
+  <script>
+    const chat = document.getElementById('chat');
+    const input = document.getElementById('question-input');
+    const micBtn = document.getElementById('mic-btn');
+    document.getElementById('darkToggle').onclick = () => document.body.classList.toggle('light');
+    function setLoading(l) { input.disabled = micBtn.disabled = l; micBtn.classList.toggle('listening', l); }
+    function add(msg, who = 'aoi') {
+      const div = document.createElement('div');
+      div.className = `message ${who}`;
+      div.textContent = msg;
+      chat.appendChild(div);
+      chat.scrollTop = chat.scrollHeight;
+    }
+    // --- NEU: Parler-TTS-Funktion ---
+    async function speak(t) {
+      try {
+        const res = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: t })
+        });
+        if (!res.ok) throw new Error('TTS-Fehler');
+        const audio = new Audio(URL.createObjectURL(await res.blob()));
+        audio.play();
+      } catch (error) {
+        console.error('TTS-Fehler:', error);
+        // Fallback: XTTS nutzen, falls Parler-TTS fehlschlägt
+        const fallbackRes = await fetch('/api/xtts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: t })
+        });
+        if (fallbackRes.ok) {
+          const audio = new Audio(URL.createObjectURL(await fallbackRes.blob()));
+          audio.play();
+        }
+      }
+    }
+    // --- ENDE NEU ---
+    async function askAOI(q) {
+      add(q, 'user');
+      const thinking = document.createElement('div');
+      thinking.className = 'message aoi';
+      thinking.textContent = '…';
+      chat.appendChild(thinking);
+      setLoading(true);
+      try {
+        const res = await fetch('/api/ask', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question: q })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const answer = data.answer?.trim() || 'Keine Antwort';
+        thinking.textContent = answer;
+        speak(answer); // --- NEU: Antwort vorlesen ---
+      } catch(e) {
+        thinking.textContent = `Fehler: ${e.message}`;
+      } finally {
+        setLoading(false);
+        input.value = '';
+        input.focus();
+      }
+    }
+    // Wetter (unverändert)
+    document.getElementById('weatherBtn').onclick = async () => {
+      const city = prompt('Stadt?', 'Berlin') || 'Berlin';
+      add(`Wetter in ${city}…`, 'aoi');
+      setLoading(true);
+      try {
+        const res = await fetch('/api/weather', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ city })
+        });
+        const d = await res.json();
+        if (d.cod !== 200) throw new Error(d.message || 'Stadt nicht gefunden');
+        const txt = `${d.name}: ${Math.round(d.main.temp)}°C, ${d.weather[0].description}`;
+        chat.lastChild.textContent = txt;
+        speak(txt);
+      } catch(e) {
+        chat.lastChild.textContent = `Wetter-Fehler: ${e.message}`;
+      }
+      setLoading(false);
+    };
+    // Kalender (unverändert)
+    document.getElementById('calendarBtn').onclick = async () => {
+      add('Lade Termine…', 'aoi');
+      setLoading(true);
+      try {
+        const res = await fetch('/api/calendar/list', { method: 'POST' });
+        const d = await res.json();
+        if (d.error) throw new Error(d.error);
+        const txt = d.events?.length
+          ? d.events.map(e => `${e.summary || e.title} (${new Date(e.start.dateTime || e.start.date).toLocaleString('de-DE')})`).join('\n')
+          : 'Keine Termine';
+        chat.lastChild.textContent = txt;
+        speak(txt.replace(/\n/g, ', '));
+      } catch(e) {
+        chat.lastChild.textContent = 'Kalender nicht verbunden';
+      }
+      setLoading(false);
+    };
+    // Smart Home (unverändert)
+    document.getElementById('smartHomeBtn').onclick = async () => {
+      const cmd = prompt("Befehl:", "Licht an") || '';
+      if (!cmd) return;
+      add(`Führe aus: ${cmd}…`, 'aoi');
+      setLoading(true);
+      try {
+        const res = await fetch('/api/smart-home', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ command: cmd })
+        });
+        const d = await res.json();
+        chat.lastChild.textContent = d.status || 'Erledigt';
+        speak(d.status || 'Erledigt');
+      } catch {
+        chat.lastChild.textContent = 'Smart-Home Fehler';
+      }
+      setLoading(false);
+    };
+    // Input-Handling (unverändert)
+    input.addEventListener('keypress', e => {
+      if (e.key === 'Enter' && input.value.trim()) askAOI(input.value.trim());
+    });
+    // Mikrofon (unverändert)
+    micBtn.onclick = () => {
+      setLoading(true);
+      add('Ich höre zu…', 'aoi');
+      if (!('SpeechRecognition' in window || 'webkitSpeechRecognition' in window)) {
+        setLoading(false);
+        alert('Spracherkennung nicht unterstützt');
+        return;
+      }
+      const rec = new (window.SpeechRecognition || window.webkitSpeechRecognition)();
+      rec.lang = 'de-DE';
+      rec.onresult = e => {
+        const text = e.results[0][0].transcript.trim();
+        input.value = text;
+        askAOI(text);
+      };
+      rec.onerror = () => setLoading(false);
+      rec.start();
+    };
+    input.focus();
+  </script>
+</body>
+</html>

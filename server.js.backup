@@ -1,0 +1,114 @@
+require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const axios = require('axios');
+const { exec } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+app.use(express.static('public'));
+
+// --- Groq-API-Endpunkt ---
+app.post('/api/ask', async (req, res) => {
+  try {
+    const { prompt } = req.body;
+    if (!prompt) return res.status(400).json({ error: 'Keine Frage gestellt.' });
+
+    const response = await axios.post(
+      'https://api.groq.com/openai/v1/chat/completions',
+      {
+        model: 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.7,
+        max_tokens: 1024,
+      },
+      {
+        headers: {
+          Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+      }
+    );
+
+    const answer = response.data.choices[0].message.content;
+    res.json({ answer });
+  } catch (error) {
+    console.error('Groq-API-Fehler:', error.response?.data || error.message);
+    res.status(500).json({
+      error: 'Groq-API-Fehler',
+      details: error.response?.data?.error?.message || 'Unbekannter Fehler',
+    });
+  }
+});
+
+// --- Parler-TTS-Endpunkt ---
+app.post('/api/tts', (req, res) => {
+  const { text } = req.body;
+  if (!text) return res.status(400).json({ error: 'Kein Text für TTS übergeben.' });
+
+  const ttsFile = path.join('/tmp', `tts_${Date.now()}.wav`);
+  const pythonCode = `
+    import torch
+    import soundfile as sf
+    from transformers import AutoTokenizer, AutoModelForCausalLM
+
+    try:
+      tokenizer = AutoTokenizer.from_pretrained("/root/aoi/models")
+      model = AutoModelForCausalLM.from_pretrained("/root/aoi/models", torch_dtype=torch.float32).to("cpu")
+      description = "Eine junge deutsche Frau spricht klar, warm und natürlich."
+      prompt = "${text.replace(/"/g, '\\"')}"
+      inputs = tokenizer(description, return_tensors="pt")
+      prompt_tokens = tokenizer(prompt, return_tensors="pt").input_ids
+
+      with torch.no_grad():
+          output = model.generate(
+              input_ids=inputs.input_ids,
+              prompt_input_ids=prompt_tokens,
+              max_new_tokens=1500,
+              do_sample=True,
+              temperature=0.7,
+          )
+
+      audio = output[0].cpu().float().numpy()
+      sf.write("${ttsFile}", audio, samplerate=24000)
+      print("TTS erfolgreich generiert.")
+    except Exception as e:
+      print(f"TTS-Fehler: {str(e)}")
+      exit(1)
+  `;
+
+  exec(`python3 -c "${pythonCode.replace(/"/g, '\\"')}"`, (err, stdout, stderr) => {
+    if (err) {
+      console.error('TTS-Exec-Fehler:', stderr);
+      return res.status(500).json({
+        error: 'TTS-Generierung fehlgeschlagen',
+        details: stderr || err.message,
+      });
+    }
+
+    fs.access(ttsFile, fs.constants.F_OK, (accessErr) => {
+      if (accessErr) {
+        console.error('TTS-Datei nicht gefunden:', accessErr);
+        return res.status(500).json({ error: 'Generierte TTS-Datei nicht gefunden.' });
+      }
+
+      res.sendFile(ttsFile, () => {
+        fs.unlink(ttsFile, (unlinkErr) => {
+          if (unlinkErr) console.error('Konnte TTS-Datei nicht löschen:', unlinkErr);
+        });
+      });
+    });
+  });
+});
+
+// --- Server starten ---
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log(`Server läuft auf http://localhost:${PORT}`);
+  console.log('Endpunkte:');
+  console.log('- POST /api/ask (Groq-API)');
+  console.log('- POST /api/tts (Parler-TTS)');
+});
